@@ -133,12 +133,15 @@ export default {
 			const richGrid = videosTab.tabRenderer?.content?.richGridRenderer;
 			const initialItems = richGrid?.contents || [];
 
+			const seenVideoIds = new Set();
+
 			// Helper to extract video objects from a list of items (stop early if limit reached)
 			function pushFromItems(items, out, limit) {
 				for (const item of items) {
 					if (out.length >= limit) return true;
 					const vr = item.richItemRenderer?.content?.videoRenderer || item.videoRenderer;
-					if (vr && vr.videoId) {
+					if (vr && vr.videoId && !seenVideoIds.has(vr.videoId)) {
+						seenVideoIds.add(vr.videoId);
 						const title = (vr.title?.runs?.map((r) => r.text).join('') || vr.title?.simpleText || '').trim();
 						out.push({ id: vr.videoId, title, url: `https://www.youtube.com/watch?v=${vr.videoId}` });
 						if (out.length >= limit) return true;
