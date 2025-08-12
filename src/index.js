@@ -121,6 +121,96 @@ export default {
 				client: { clientName: 'WEB', clientVersion: clientVersion || '2.2025.00.00' },
 			};
 
+			// Helpers to extract text and subscriber count robustly
+			function getText(node) {
+				if (!node) return null;
+				if (typeof node === 'string') return node;
+				if (node.simpleText) return node.simpleText;
+				if (Array.isArray(node.runs)) return node.runs.map((r) => r.text).join('');
+				return null;
+			}
+
+			function findTextInObject(root, regex, maxNodes = 50000) {
+				try {
+					const stack = [root];
+					let visited = 0;
+					while (stack.length && visited < maxNodes) {
+						visited++;
+						const cur = stack.pop();
+						if (!cur || typeof cur !== 'object') continue;
+						for (const key of Object.keys(cur)) {
+							const val = cur[key];
+							if (typeof val === 'string' && regex.test(val)) return val;
+							const text = getText(val);
+							if (text && regex.test(text)) return text;
+							if (val && typeof val === 'object') stack.push(val);
+						}
+					}
+				} catch (_) {}
+				return null;
+			}
+
+			function parseSubscriberCount(text) {
+				if (!text) return null;
+				const normalized = text
+					.toLowerCase()
+					.replace(/subscribers?/, '')
+					.trim();
+				const match = normalized.replace(/,/g, '').match(/([0-9]*\.?[0-9]+)\s*([kmb])?/);
+				if (!match) return null;
+				let num = parseFloat(match[1]);
+				const suf = match[2];
+				if (suf === 'k') num *= 1e3;
+				else if (suf === 'm') num *= 1e6;
+				else if (suf === 'b') num *= 1e9;
+				return Math.round(num);
+			}
+
+			// Channel metadata and tags
+			const channelMetadata = ytInitialData.metadata?.channelMetadataRenderer || {};
+			const title = channelMetadata.title || ytInitialData.header?.c4TabbedHeaderRenderer?.title || null;
+			const description = channelMetadata.description || null;
+			const keywords = channelMetadata.keywords || null;
+			function extractTagsFromKeywords(kw) {
+				if (!kw) return [];
+				if (Array.isArray(kw)) return kw.map((s) => String(s).trim()).filter(Boolean);
+				const matches = Array.from(String(kw).matchAll(/"([^"]+)"|([^\s,]+)/g));
+				return matches.map((m) => (m[1] ?? m[2])?.trim()).filter(Boolean);
+			}
+			const tags = extractTagsFromKeywords(keywords);
+
+			// Subscriber count text from multiple possible layouts
+			let subscriberCountText = getText(ytInitialData.header?.c4TabbedHeaderRenderer?.subscriberCountText);
+			if (!subscriberCountText) {
+				const header = ytInitialData.header;
+				subscriberCountText =
+					getText(header?.pageHeaderRenderer?.content?.pageHeaderViewModel?.metadata) ||
+					findTextInObject(header, /subscriber/i) ||
+					findTextInObject(ytInitialData, /subscriber/i) ||
+					null;
+			}
+			const subscribers = (() => {
+				// Expand parser to support words like thousand/million
+				if (!subscriberCountText) return null;
+				let normalized = subscriberCountText
+					.toLowerCase()
+					.replace(/subscribers?/, '')
+					.trim();
+				normalized = normalized.replace(/,/g, '').replace(/\s+/g, ' ');
+				normalized = normalized
+					.replace(/\b(thousand)\b/g, 'k')
+					.replace(/\b(million)\b/g, 'm')
+					.replace(/\b(billion)\b/g, 'b');
+				const m = normalized.match(/([0-9]*\.?[0-9]+)\s*([kmb])?/);
+				if (!m) return null;
+				let n = parseFloat(m[1]);
+				const suf = m[2];
+				if (suf === 'k') n *= 1e3;
+				else if (suf === 'm') n *= 1e6;
+				else if (suf === 'b') n *= 1e9;
+				return Math.round(n);
+			})();
+
 			// Find the Videos tab specifically
 			const tabs = ytInitialData.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
 			const videosTab =
@@ -143,7 +233,46 @@ export default {
 					if (vr && vr.videoId && !seenVideoIds.has(vr.videoId)) {
 						seenVideoIds.add(vr.videoId);
 						const title = (vr.title?.runs?.map((r) => r.text).join('') || vr.title?.simpleText || '').trim();
-						out.push({ id: vr.videoId, title, url: `https://www.youtube.com/watch?v=${vr.videoId}` });
+						const published =
+							vr.publishedTimeText?.simpleText ||
+							(vr.publishedTimeText?.runs ? vr.publishedTimeText.runs.map((r) => r.text).join('') : null) ||
+							null;
+						// Views: from viewCountText or shortViewCountText
+						let views = null;
+						if (typeof getText === 'function') {
+							const viewsText = getText(vr.viewCountText) || getText(vr.shortViewCountText);
+							if (viewsText) {
+								let normalized = viewsText
+									.toLowerCase()
+									.replace(/views?/, '')
+									.trim();
+								normalized = normalized.replace(/,/g, '').replace(/\s+/g, ' ');
+								normalized = normalized
+									.replace(/\b(thousand)\b/g, 'k')
+									.replace(/\b(million)\b/g, 'm')
+									.replace(/\b(billion)\b/g, 'b');
+								const m = normalized.match(/([0-9]*\.?[0-9]+)\s*([kmb])?/);
+								if (m) {
+									let n = parseFloat(m[1]);
+									const suf = m[2];
+									if (suf === 'k') n *= 1e3;
+									else if (suf === 'm') n *= 1e6;
+									else if (suf === 'b') n *= 1e9;
+									views = Math.round(n);
+								}
+							}
+						}
+						// Duration text
+						let duration = null;
+						if (typeof getText === 'function') {
+							duration = getText(vr.lengthText) || null;
+							if (!duration && Array.isArray(vr.thumbnailOverlays)) {
+								const overlay = vr.thumbnailOverlays.find((o) => o.thumbnailOverlayTimeStatusRenderer)?.thumbnailOverlayTimeStatusRenderer
+									?.text;
+								duration = getText(overlay) || null;
+							}
+						}
+						out.push({ id: vr.videoId, title, url: `https://www.youtube.com/watch?v=${vr.videoId}`, published, duration, views });
 						if (out.length >= limit) return true;
 					}
 				}
@@ -160,7 +289,9 @@ export default {
 				};
 				const upstreamStatus = pageRes.headers.get('cf-cache-status');
 				if (upstreamStatus) headers['X-Upstream-HTML-Cache'] = upstreamStatus;
-				const resp = new Response(JSON.stringify({ count: videos.length, videos }, null, 2), { headers });
+				const resp = new Response(JSON.stringify({ count: videos.length, title, description, tags, subscribers, videos }, null, 2), {
+					headers,
+				});
 				await cache.put(cacheKey, resp.clone());
 				return resp;
 			}
@@ -263,7 +394,9 @@ export default {
 			};
 			const upstreamStatus2 = pageRes.headers.get('cf-cache-status');
 			if (upstreamStatus2) finalHeaders['X-Upstream-HTML-Cache'] = upstreamStatus2;
-			const resp = new Response(JSON.stringify({ count: videos.length, videos }, null, 2), { headers: finalHeaders });
+			const resp = new Response(JSON.stringify({ count: videos.length, title, description, tags, subscribers, videos }, null, 2), {
+				headers: finalHeaders,
+			});
 			await cache.put(cacheKey, resp.clone());
 			return resp;
 		} catch (err) {
