@@ -24,13 +24,13 @@ export default {
 			}
 
 			// Usage/help if required params missing
-			const handle = url.searchParams.get('handle');
+			const channelParam = url.searchParams.get('channel');
 			const maxParam = url.searchParams.get('max');
-			if (!handle || !maxParam) {
+			if (!channelParam || !maxParam) {
 				return new Response(
 					JSON.stringify(
 						{
-							usage: 'GET /?handle=@handle_or_channelId&max=NUMBER|all  — e.g. /?handle=@t3dotgg&max=200',
+							usage: 'GET /?channel=@handle|handle|UC_channel_id&max=NUMBER|all  — e.g. /?channel=@t3dotgg&max=200',
 						},
 						null,
 						2
@@ -91,8 +91,22 @@ export default {
 				return null;
 			}
 
-			// Fetch initial HTML of the videos tab (use handle path)
-			const pageUrl = `https://www.youtube.com/${handle}/videos`;
+			// Normalize channel input and build videos tab URL
+			function buildChannelVideosUrl(input) {
+				const raw = String(input || '').trim();
+				if (!raw) return null;
+				if (raw.startsWith('@')) return `https://www.youtube.com/${raw}/videos`;
+				if (raw.startsWith('UC')) return `https://www.youtube.com/channel/${raw}/videos`;
+				return null; // unsupported format
+			}
+
+			const pageUrl = buildChannelVideosUrl(channelParam);
+			if (!pageUrl) {
+				return new Response(JSON.stringify({ error: 'channel must be an @handle or a UC... channelId' }, null, 2), {
+					status: 400,
+					headers: { 'Content-Type': 'application/json' },
+				});
+			}
 			const pageRes = await fetch(pageUrl, {
 				headers: {
 					'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115 Safari/537.36',
