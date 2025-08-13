@@ -85,8 +85,8 @@ function extractTagsFromKeywords(kw) {
 function buildChannelVideosUrl(input) {
 	const raw = String(input || '').trim();
 	if (!raw) return null;
-	if (raw.startsWith('@')) return `https://www.youtube.com/${raw}/videos`;
-	if (raw.startsWith('UC')) return `https://www.youtube.com/channel/${raw}/videos`;
+	if (raw.startsWith('@')) return `https://www.youtube.com/${raw}/videos?hl=en&gl=US&persist_hl=1&persist_gl=1`;
+	if (raw.startsWith('UC')) return `https://www.youtube.com/channel/${raw}/videos?hl=en&gl=US&persist_hl=1&persist_gl=1`;
 	return null;
 }
 
@@ -151,6 +151,7 @@ export default {
 				headers: {
 					'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115 Safari/537.36',
 					'Accept-Language': 'en-US,en;q=0.9',
+					Cookie: 'SOCS=CAI; CONSENT=YES+',
 				},
 				// Cache the upstream HTML at the edge for a short time to reduce latency and origin load
 				cf: { cacheEverything: true, cacheTtl: 300 },
@@ -222,10 +223,15 @@ export default {
 			}
 			console.debug('subs.selected', { source: subscribersSource, text: subscriberCountText, parsed: subscribers });
 
-			// Find the Videos tab specifically
+			// Find the Videos tab robustly (locale-safe)
 			const tabs = ytInitialData.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
-			const videosTab =
-				tabs.find((t) => t.tabRenderer && t.tabRenderer.title === 'Videos') || tabs.find((t) => t.tabRenderer && t.tabRenderer.selected); // fallback
+			const videosTab = tabs.find((t) => {
+				const tr = t.tabRenderer;
+				if (!tr) return false;
+				const hasGrid = !!tr?.content?.richGridRenderer;
+				const hasVideosParam = /EgZ2aWRlb3M/i.test(tr?.endpoint?.browseEndpoint?.params || '');
+				return hasGrid || hasVideosParam;
+			});
 
 			if (!videosTab) {
 				return new Response(JSON.stringify({ error: 'Videos tab not found in initial data' }), { status: 500 });
@@ -353,6 +359,8 @@ export default {
 						'X-YouTube-Client-Name': '1',
 						'X-YouTube-Client-Version': usedClientVersion || '',
 						'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/115 Safari/537.36',
+						Origin: 'https://www.youtube.com',
+						Referer: 'https://www.youtube.com/',
 					},
 					body: JSON.stringify(payload),
 				});
