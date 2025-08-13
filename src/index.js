@@ -1,3 +1,88 @@
+// Module-scope helpers (precompiled)
+const YT_INITIAL_PATTERNS = [
+	/var ytInitialData = (\{.*?\});\s*<\/script>/s,
+	/window\["ytInitialData"\]\s*=\s*(\{.*?\});\s*<\/script>/s,
+	/ytInitialData"\]\s*=\s*(\{.*?\});\s*<\/script>/s,
+];
+
+function extractYtInitialData(html) {
+	for (const p of YT_INITIAL_PATTERNS) {
+		const m = html.match(p);
+		if (m?.[1]) {
+			try {
+				return JSON.parse(m[1]);
+			} catch (_) {}
+		}
+	}
+	const idx = html.indexOf('ytInitialData');
+	if (idx !== -1) {
+		const sub = html.slice(idx, idx + 500000);
+		const mm = sub.match(/ytInitialData[^=]*=\s*(\{.*\})\s*;?/s);
+		if (mm?.[1]) {
+			try {
+				return JSON.parse(mm[1]);
+			} catch (_) {}
+		}
+	}
+	return null;
+}
+
+function extractYtcfg(html) {
+	const m = html.match(/ytcfg\.set\(\s*({.*?})\s*\);\s*/s);
+	if (m?.[1]) {
+		try {
+			return JSON.parse(m[1]);
+		} catch (_) {}
+	}
+	const apiKey = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1] || html.match(/INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1];
+	const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1];
+	return apiKey || clientVersion ? { INNERTUBE_API_KEY: apiKey, INNERTUBE_CLIENT_VERSION: clientVersion } : null;
+}
+
+function getText(node) {
+	if (!node) return null;
+	if (typeof node === 'string') return node;
+	if (node.simpleText) return node.simpleText;
+	if (Array.isArray(node.runs)) return node.runs.map((r) => r.text).join('');
+	return null;
+}
+
+// Lightweight search helper scoped to a subtree (kept small to avoid CPU churn)
+function findTextInObject(root, regex, maxNodes = 3000) {
+	try {
+		const stack = [root];
+		let visited = 0;
+		while (stack.length && visited < maxNodes) {
+			visited++;
+			const cur = stack.pop();
+			if (!cur || typeof cur !== 'object') continue;
+			for (const key of Object.keys(cur)) {
+				const val = cur[key];
+				if (typeof val === 'string' && regex.test(val)) return val;
+				const text = getText(val);
+				if (text && regex.test(text)) return text;
+				if (val && typeof val === 'object') stack.push(val);
+			}
+		}
+	} catch (_) {}
+	return null;
+}
+
+function extractTagsFromKeywords(kw) {
+	if (!kw) return [];
+	if (Array.isArray(kw)) return kw.map((s) => String(s).trim()).filter(Boolean);
+	const matches = Array.from(String(kw).matchAll(/"([^"]+)"|([^\s,]+)/g));
+	return matches.map((m) => (m[1] ?? m[2])?.trim()).filter(Boolean);
+}
+
+function buildChannelVideosUrl(input) {
+	const raw = String(input || '').trim();
+	if (!raw) return null;
+	if (raw.startsWith('@')) return `https://www.youtube.com/${raw}/videos`;
+	if (raw.startsWith('UC')) return `https://www.youtube.com/channel/${raw}/videos`;
+	return null;
+}
+
 export default {
 	async fetch(request) {
 		try {
@@ -28,14 +113,10 @@ export default {
 			const maxParam = url.searchParams.get('max');
 			if (!channelParam || !maxParam) {
 				return new Response(
-					JSON.stringify(
-						{
-							usage: 'GET /?channel=@handle|handle|UC_channel_id&max=NUMBER|all  — e.g. /?channel=@t3dotgg&max=200',
-						},
-						null,
-						2
-					),
-					{ headers: { 'Content-Type': 'application/json' } }
+					JSON.stringify({ usage: 'GET /?channel=@handle|UC_channel_id&max=NUMBER|all  — e.g. /?channel=@t3dotgg&max=200' }),
+					{
+						headers: { 'Content-Type': 'application/json' },
+					}
 				);
 			}
 
@@ -45,60 +126,12 @@ export default {
 				return new Response(JSON.stringify({ error: 'invalid max param' }), { status: 400 });
 			}
 
-			// Helper: robust extraction helpers
-			function extractYtInitialData(html) {
-				// try several patterns
-				const patterns = [
-					/var ytInitialData = (\{.*?\});\s*<\/script>/s,
-					/window\["ytInitialData"\]\s*=\s*(\{.*?\});\s*<\/script>/s,
-					/ytInitialData"\]\s*=\s*(\{.*?\});\s*<\/script>/s,
-				];
-				for (const p of patterns) {
-					const m = html.match(p);
-					if (m && m[1]) {
-						try {
-							return JSON.parse(m[1]);
-						} catch (e) {}
-					}
-				}
-				// fallback: find "ytInitialData" and try to extract a JSON object chunk
-				const idx = html.indexOf('ytInitialData');
-				if (idx !== -1) {
-					const sub = html.slice(idx, idx + 500000);
-					const mm = sub.match(/ytInitialData[^=]*=\s*(\{.*\})\s*;?/s);
-					if (mm && mm[1]) {
-						try {
-							return JSON.parse(mm[1]);
-						} catch (e) {}
-					}
-				}
-				return null;
-			}
+			// Apply a hard cap to avoid subrequest limits on free tier
+			const MAX_CAP = 1000;
+			const requestedMax = max;
+			const effectiveMax = Math.min(requestedMax, MAX_CAP);
 
-			function extractYtcfg(html) {
-				const m = html.match(/ytcfg\.set\(\s*({.*?})\s*\);\s*/s);
-				if (m && m[1]) {
-					try {
-						return JSON.parse(m[1]);
-					} catch (e) {}
-				}
-				// also check for quoted INNERTUBE keys directly
-				const apiKey = html.match(/"INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1] || html.match(/INNERTUBE_API_KEY"\s*:\s*"([^"]+)"/)?.[1];
-				const clientVersion = html.match(/"INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"/)?.[1];
-				if (apiKey || clientVersion) {
-					return { INNERTUBE_API_KEY: apiKey, INNERTUBE_CLIENT_VERSION: clientVersion };
-				}
-				return null;
-			}
-
-			// Normalize channel input and build videos tab URL
-			function buildChannelVideosUrl(input) {
-				const raw = String(input || '').trim();
-				if (!raw) return null;
-				if (raw.startsWith('@')) return `https://www.youtube.com/${raw}/videos`;
-				if (raw.startsWith('UC')) return `https://www.youtube.com/channel/${raw}/videos`;
-				return null; // unsupported format
-			}
+			// helpers are now precompiled at module scope
 
 			const pageUrl = buildChannelVideosUrl(channelParam);
 			if (!pageUrl) {
@@ -135,77 +168,32 @@ export default {
 				client: { clientName: 'WEB', clientVersion: clientVersion || '2.2025.00.00' },
 			};
 
-			// Helpers to extract text and subscriber count robustly
-			function getText(node) {
-				if (!node) return null;
-				if (typeof node === 'string') return node;
-				if (node.simpleText) return node.simpleText;
-				if (Array.isArray(node.runs)) return node.runs.map((r) => r.text).join('');
-				return null;
-			}
-
-			function findTextInObject(root, regex, maxNodes = 50000) {
-				try {
-					const stack = [root];
-					let visited = 0;
-					while (stack.length && visited < maxNodes) {
-						visited++;
-						const cur = stack.pop();
-						if (!cur || typeof cur !== 'object') continue;
-						for (const key of Object.keys(cur)) {
-							const val = cur[key];
-							if (typeof val === 'string' && regex.test(val)) return val;
-							const text = getText(val);
-							if (text && regex.test(text)) return text;
-							if (val && typeof val === 'object') stack.push(val);
-						}
-					}
-				} catch (_) {}
-				return null;
-			}
-
-			function parseSubscriberCount(text) {
-				if (!text) return null;
-				const normalized = text
-					.toLowerCase()
-					.replace(/subscribers?/, '')
-					.trim();
-				const match = normalized.replace(/,/g, '').match(/([0-9]*\.?[0-9]+)\s*([kmb])?/);
-				if (!match) return null;
-				let num = parseFloat(match[1]);
-				const suf = match[2];
-				if (suf === 'k') num *= 1e3;
-				else if (suf === 'm') num *= 1e6;
-				else if (suf === 'b') num *= 1e9;
-				return Math.round(num);
-			}
+			// removed deep object scan and extra helpers from request scope
 
 			// Channel metadata and tags
 			const channelMetadata = ytInitialData.metadata?.channelMetadataRenderer || {};
 			const title = channelMetadata.title || ytInitialData.header?.c4TabbedHeaderRenderer?.title || null;
 			const description = channelMetadata.description || null;
 			const keywords = channelMetadata.keywords || null;
-			function extractTagsFromKeywords(kw) {
-				if (!kw) return [];
-				if (Array.isArray(kw)) return kw.map((s) => String(s).trim()).filter(Boolean);
-				const matches = Array.from(String(kw).matchAll(/"([^"]+)"|([^\s,]+)/g));
-				return matches.map((m) => (m[1] ?? m[2])?.trim()).filter(Boolean);
-			}
+			// tag extractor now at module scope
 			const tags = extractTagsFromKeywords(keywords);
 
-			// Subscriber count text from multiple possible layouts
-			let subscriberCountText = getText(ytInitialData.header?.c4TabbedHeaderRenderer?.subscriberCountText);
-			if (!subscriberCountText) {
-				const header = ytInitialData.header;
-				subscriberCountText =
-					getText(header?.pageHeaderRenderer?.content?.pageHeaderViewModel?.metadata) ||
-					findTextInObject(header, /subscriber/i) ||
-					findTextInObject(ytInitialData, /subscriber/i) ||
-					null;
+			// Subscriber count: prefer HTML scan; fallback to header subtree scan
+			let subscribers = null;
+			let subscribersSource = null;
+			let subscriberCountText = null;
+			const scHtml = html.match(/([0-9][0-9.,]*\s*(?:k|m|b|thousand|million|billion)?)\s+subscribers\b/i)?.[0] || null;
+			console.debug('subs.candidate.htmlScan', Boolean(scHtml), scHtml);
+			if (scHtml) {
+				subscriberCountText = scHtml;
+				subscribersSource = 'html scan';
+			} else {
+				const scHeader = findTextInObject(ytInitialData.header, /subscribers?/i, 3000);
+				console.debug('subs.candidate.headerSubtreeScan', Boolean(scHeader), scHeader);
+				subscriberCountText = scHeader;
+				subscribersSource = scHeader ? 'header subtree scan' : 'none';
 			}
-			const subscribers = (() => {
-				// Expand parser to support words like thousand/million
-				if (!subscriberCountText) return null;
+			if (subscriberCountText) {
 				let normalized = subscriberCountText
 					.toLowerCase()
 					.replace(/subscribers?/, '')
@@ -216,14 +204,16 @@ export default {
 					.replace(/\b(million)\b/g, 'm')
 					.replace(/\b(billion)\b/g, 'b');
 				const m = normalized.match(/([0-9]*\.?[0-9]+)\s*([kmb])?/);
-				if (!m) return null;
-				let n = parseFloat(m[1]);
-				const suf = m[2];
-				if (suf === 'k') n *= 1e3;
-				else if (suf === 'm') n *= 1e6;
-				else if (suf === 'b') n *= 1e9;
-				return Math.round(n);
-			})();
+				if (m) {
+					let n = parseFloat(m[1]);
+					const suf = m[2];
+					if (suf === 'k') n *= 1e3;
+					else if (suf === 'm') n *= 1e6;
+					else if (suf === 'b') n *= 1e9;
+					subscribers = Math.round(n);
+				}
+			}
+			console.debug('subs.selected', { source: subscribersSource, text: subscriberCountText, parsed: subscribers });
 
 			// Find the Videos tab specifically
 			const tabs = ytInitialData.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
@@ -295,7 +285,7 @@ export default {
 
 			const videos = [];
 			// push initial items (exact stop)
-			if (pushFromItems(initialItems, videos, max)) {
+			if (pushFromItems(initialItems, videos, effectiveMax)) {
 				const headers = {
 					'Content-Type': 'application/json',
 					'Cache-Control': 'public, max-age=300',
@@ -303,7 +293,13 @@ export default {
 				};
 				const upstreamStatus = pageRes.headers.get('cf-cache-status');
 				if (upstreamStatus) headers['X-Upstream-HTML-Cache'] = upstreamStatus;
-				const resp = new Response(JSON.stringify({ count: videos.length, title, description, tags, subscribers, videos }, null, 2), {
+				const capApplied = requestedMax === Infinity || requestedMax > MAX_CAP;
+				const body = { count: videos.length, title, description, tags, subscribers, videos };
+				if (capApplied && videos.length >= MAX_CAP) {
+					body.truncated = true;
+					body.reason = 'subrequest_cap';
+				}
+				const resp = new Response(JSON.stringify(body), {
 					headers,
 				});
 				await cache.put(cacheKey, resp.clone());
@@ -324,7 +320,7 @@ export default {
 			const usedClientVersion = clientVersionFromHtml;
 
 			// continuation loop: POST to youtubei browse endpoint
-			while (continuation && videos.length < max) {
+			while (continuation && videos.length < effectiveMax) {
 				//  safety small delay could be added if needed, but Workers shouldn't sleep
 				const browseUrl = usedApiKey
 					? `https://www.youtube.com/youtubei/v1/browse?key=${usedApiKey}`
@@ -362,7 +358,7 @@ export default {
 					[];
 
 				// push items and stop exactly at max
-				if (pushFromItems(contItems, videos, max)) break;
+				if (pushFromItems(contItems, videos, effectiveMax)) break;
 
 				// find next continuation token
 				let next = null;
@@ -408,13 +404,19 @@ export default {
 			};
 			const upstreamStatus2 = pageRes.headers.get('cf-cache-status');
 			if (upstreamStatus2) finalHeaders['X-Upstream-HTML-Cache'] = upstreamStatus2;
-			const resp = new Response(JSON.stringify({ count: videos.length, title, description, tags, subscribers, videos }, null, 2), {
+			const capApplied = requestedMax === Infinity || requestedMax > MAX_CAP;
+			const body = { count: videos.length, title, description, tags, subscribers, videos };
+			if (capApplied && videos.length >= MAX_CAP) {
+				body.truncated = true;
+				body.reason = 'subrequest_cap';
+			}
+			const resp = new Response(JSON.stringify(body), {
 				headers: finalHeaders,
 			});
 			await cache.put(cacheKey, resp.clone());
 			return resp;
 		} catch (err) {
-			return new Response(JSON.stringify({ error: String(err) }, null, 2), {
+			return new Response(JSON.stringify({ error: String(err) }), {
 				status: 500,
 				headers: { 'Content-Type': 'application/json' },
 			});
