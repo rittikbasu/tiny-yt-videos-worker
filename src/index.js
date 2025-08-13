@@ -43,7 +43,14 @@ function getText(node) {
 	if (!node) return null;
 	if (typeof node === 'string') return node;
 	if (node.simpleText) return node.simpleText;
-	if (Array.isArray(node.runs)) return node.runs.map((r) => r.text).join('');
+	if (Array.isArray(node.runs)) {
+		let out = '';
+		for (let i = 0; i < node.runs.length; i++) {
+			const run = node.runs[i];
+			if (run && typeof run.text === 'string') out += run.text;
+		}
+		return out;
+	}
 	return null;
 }
 
@@ -127,7 +134,7 @@ export default {
 			}
 
 			// Apply a hard cap to avoid subrequest limits on free tier
-			const MAX_CAP = 1000;
+			const MAX_CAP = 990;
 			const requestedMax = max;
 			const effectiveMax = Math.min(requestedMax, MAX_CAP);
 
@@ -236,7 +243,16 @@ export default {
 					const vr = item.richItemRenderer?.content?.videoRenderer || item.videoRenderer;
 					if (vr && vr.videoId && !seenVideoIds.has(vr.videoId)) {
 						seenVideoIds.add(vr.videoId);
-						const title = (vr.title?.runs?.map((r) => r.text).join('') || vr.title?.simpleText || '').trim();
+						let title = '';
+						if (vr.title?.runs) {
+							for (let i = 0; i < vr.title.runs.length; i++) {
+								const run = vr.title.runs[i];
+								if (run?.text) title += run.text;
+							}
+						} else if (vr.title?.simpleText) {
+							title = vr.title.simpleText;
+						}
+						title = title.trim();
 						const published =
 							vr.publishedTimeText?.simpleText ||
 							(vr.publishedTimeText?.runs ? vr.publishedTimeText.runs.map((r) => r.text).join('') : null) ||
