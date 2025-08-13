@@ -310,11 +310,10 @@ export default {
 				const upstreamStatus = pageRes.headers.get('cf-cache-status');
 				if (upstreamStatus) headers['X-Upstream-HTML-Cache'] = upstreamStatus;
 				const capApplied = requestedMax === Infinity || requestedMax > MAX_CAP;
-				const body = { count: videos.length, title, description, tags, subscribers, videos };
-				if (capApplied && videos.length >= MAX_CAP) {
-					body.truncated = true;
-					body.reason = 'subrequest_cap';
-				}
+				const isTruncated = capApplied && videos.length >= MAX_CAP;
+				const body = isTruncated
+					? { truncated: true, reason: 'subrequest_cap', count: videos.length, title, description, tags, subscribers, videos }
+					: { count: videos.length, title, description, tags, subscribers, videos };
 				const resp = new Response(JSON.stringify(body), {
 					headers,
 				});
@@ -421,11 +420,10 @@ export default {
 			const upstreamStatus2 = pageRes.headers.get('cf-cache-status');
 			if (upstreamStatus2) finalHeaders['X-Upstream-HTML-Cache'] = upstreamStatus2;
 			const capApplied = requestedMax === Infinity || requestedMax > MAX_CAP;
-			const body = { count: videos.length, title, description, tags, subscribers, videos };
-			if (capApplied && videos.length >= MAX_CAP) {
-				body.truncated = true;
-				body.reason = 'subrequest_cap';
-			}
+			const isTruncated = capApplied && videos.length >= MAX_CAP;
+			const body = isTruncated
+				? { truncated: true, reason: 'subrequest_cap', count: videos.length, title, description, tags, subscribers, videos }
+				: { count: videos.length, title, description, tags, subscribers, videos };
 			const resp = new Response(JSON.stringify(body), {
 				headers: finalHeaders,
 			});
