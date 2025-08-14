@@ -1,6 +1,9 @@
 # tiny-yt-videos-worker
 
-a tiny, no dependencies cloudflare worker that returns a channel’s videos as json.
+a tiny, no dependencies cloudflare worker that returns a list of all the videos on a youtube channel as json.
+
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/rittikbasu/tiny-yt-videos-worker)
+
 
 ## why i built this
 
